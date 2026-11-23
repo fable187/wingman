@@ -16,3 +16,6 @@ pending_memory.json
 # Generated
 voice-samples/
 chat_panel_check.png
+
+# MemForge clone and its secrets (made by memforge/setup-memforge.ps1)
+memforge/server/

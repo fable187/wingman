@@ -1,0 +1,24 @@
+# Wingman's overrides for MemForge's docker-compose.yml (copied in by setup-memforge.ps1).
+#   - Upstream pins postgres:16-alpine, which has no pgvector: schema.sql's `CREATE EXTENSION vector`
+#     fails and the schema initialises incomplete. Use the pgvector image instead.
+#   - Keep Postgres and Redis on the internal compose network only (upstream publishes them).
+#   - Bind MemForge to loopback: it serves plain HTTP, so it must not be reachable off-host.
+#   - Pass through the auth/secret settings the base compose file doesn't forward.
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    ports: !override []
+
+  redis:
+    ports: !override []
+
+  memforge:
+    ports: !override
+      - "127.0.0.1:${PORT:-3333}:${PORT:-3333}"
+    environment:
+      MEMFORGE_TOKEN: ${MEMFORGE_TOKEN:?Set MEMFORGE_TOKEN in .env}
+      AUDIT_HMAC_KEY: ${AUDIT_HMAC_KEY:?Set AUDIT_HMAC_KEY in .env}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-none}
+      LLM_PROVIDER: ${LLM_PROVIDER:-none}

@@ -91,7 +91,17 @@ server. When a task finishes, every 20 minutes or 30 exchanges in a long session
 and when you quit, it writes a short note: what you were doing, where you got to, and what's next. At
 startup it reads its newest notes, and it can search older ones when you mention something from before.
 
-To switch it on, run MemForge and set `MEMFORGE_TOKEN`, or set `WINGMAN_MEMFORGE_ENV` to MemForge's
+**To switch it on**, install [Git](https://git-scm.com/download/win) and
+[Docker Desktop](https://www.docker.com/products/docker-desktop/), start Docker, and run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File memforge\setup-memforge.ps1
+```
+
+That sets up a working MemForge in Docker, including fixes for upstream install bugs, and points
+Wingman at it. Details are in [memforge/README.md](memforge/README.md).
+
+If you already run MemForge, set `MEMFORGE_TOKEN` instead, or set `WINGMAN_MEMFORGE_ENV` to its
 `.env` file. Optional: `WINGMAN_MEMFORGE_URL` (default `http://127.0.0.1:3333`),
 `WINGMAN_MEMFORGE_NAMESPACE` (default `wingman`), `WINGMAN_CHECKPOINT` (seconds, default 1200),
 `WINGMAN_CHECKPOINT_TURNS` (default 30). Without MemForge, everything else works, and it just forgets
@@ -130,8 +140,10 @@ uv run python tests\selftest_memory.py    # live MemForge + Claude, in a throwaw
 ```
 
 Code map: `wingman.py` (listening, speaking, screen, conversation), `claude_brain.py` (Claude),
-`memory.py` (MemForge notes), `chat_panel.py` (the copy panel), and `tools/` (benchmarks and voice samples).
+`memory.py` (MemForge notes), `chat_panel.py` (the copy panel), `memforge/` (MemForge setup and fixes),
+and `tools/` (benchmarks and voice samples).
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). MemForge is a separate project by SalishForge, also MIT licensed.
+`memforge/setup-memforge.ps1` downloads it from its own repository.

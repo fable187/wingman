@@ -1,0 +1,132 @@
+diff --git a/.dockerignore b/.dockerignore
+index bdb630b..8c5b858 100644
+--- a/.dockerignore
++++ b/.dockerignore
+@@ -19,4 +19,5 @@ Thumbs.db
+ .editorconfig
+ .nvmrc
+ .eslintrc.json
+-tsconfig.json
++# NOTE: tsconfig.json must NOT be ignored - Dockerfile's build stage copies it
++# (upstream ships it here, which breaks `docker compose up --build`).
+diff --git a/schema/schema.sql b/schema/schema.sql
+index e833695..ab9fd72 100644
+--- a/schema/schema.sql
++++ b/schema/schema.sql
+@@ -54,7 +54,6 @@ CREATE TABLE IF NOT EXISTS hot_tier (
+ CREATE INDEX IF NOT EXISTS hot_tier_agent_id_idx     ON hot_tier (agent_id);
+ CREATE INDEX IF NOT EXISTS hot_tier_created_at_idx   ON hot_tier (created_at DESC);
+ CREATE INDEX IF NOT EXISTS hot_tier_content_hash_idx ON hot_tier (agent_id, content_hash);
+-CREATE INDEX IF NOT EXISTS warm_tier_occurred_idx     ON warm_tier (agent_id, occurred_at) WHERE occurred_at IS NOT NULL;
+ CREATE INDEX IF NOT EXISTS hot_tier_namespace_idx    ON hot_tier (agent_id, namespace);
+ CREATE INDEX IF NOT EXISTS hot_tier_session_idx      ON hot_tier (agent_id, namespace, session_id);
+ 
+@@ -147,6 +146,9 @@ CREATE INDEX IF NOT EXISTS warm_tier_importance_idx ON warm_tier (agent_id, impo
+ CREATE INDEX IF NOT EXISTS warm_tier_namespace_idx  ON warm_tier (agent_id, namespace);
+ CREATE INDEX IF NOT EXISTS warm_tier_session_idx    ON warm_tier (agent_id, namespace, session_id) WHERE session_id IS NOT NULL;
+ CREATE INDEX IF NOT EXISTS warm_tier_epistemic_idx  ON warm_tier (agent_id, epistemic_status);
++-- Moved here from the hot_tier index block, where it referenced warm_tier
++-- before that table was created.
++CREATE INDEX IF NOT EXISTS warm_tier_occurred_idx   ON warm_tier (agent_id, occurred_at) WHERE occurred_at IS NOT NULL;
+ 
+ -- ─────────────────────────────────────────────────────────────────────────────
+ -- cold_tier — archived / cleared memory (audit trail, never hard-deleted)
+diff --git a/src/mcp.ts b/src/mcp.ts
+index a206964..1bb9e04 100644
+--- a/src/mcp.ts
++++ b/src/mcp.ts
+@@ -1001,9 +1001,18 @@ async function executeTool(client: MemForgeClient, name: string, args: Record<st
+ 
+ // ─── MCP stdio transport ─────────────────────────────────────────────────────
+ 
++// The MCP stdio transport is newline-delimited JSON. LSP-style Content-Length
++// framing is accepted too, for clients that speak it; we reply using whichever
++// framing the client used, defaulting to newline-delimited.
++let useContentLength = false;
++
+ function send(msg: MCPResponse): void {
+   const json = JSON.stringify(msg);
+-  process.stdout.write(`Content-Length: ${Buffer.byteLength(json)}\r\n\r\n${json}`);
++  if (useContentLength) {
++    process.stdout.write(`Content-Length: ${Buffer.byteLength(json)}\r\n\r\n${json}`);
++  } else {
++    process.stdout.write(`${json}\n`);
++  }
+ }
+ 
+ async function handleRequest(client: MemForgeClient, req: MCPRequest): Promise<void> {
+@@ -1078,36 +1087,55 @@ async function main(): Promise<void> {
+ 
+   let buffer = '';
+ 
++  const dispatch = (raw: string): void => {
++    try {
++      const req = JSON.parse(raw) as MCPRequest;
++      void handleRequest(client, req);
++    } catch {
++      // Skip malformed messages
++    }
++  };
++
+   process.stdin.setEncoding('utf-8');
+   process.stdin.on('data', (chunk: string) => {
+     buffer += chunk;
+ 
+-    // Parse Content-Length framed messages
+     while (true) {
+-      const headerEnd = buffer.indexOf('\r\n\r\n');
+-      if (headerEnd === -1) break;
++      // Drop any leading blank lines left between messages.
++      buffer = buffer.replace(/^[\r\n]+/, '');
++      if (buffer === '') break;
+ 
+-      const header = buffer.slice(0, headerEnd);
+-      const match = header.match(/Content-Length:\s*(\d+)/i);
+-      if (!match) {
+-        buffer = buffer.slice(headerEnd + 4);
+-        continue;
+-      }
++      if (/^Content-Length:/i.test(buffer)) {
++        useContentLength = true;
+ 
+-      const contentLength = parseInt(match[1]!, 10);
+-      const bodyStart = headerEnd + 4;
++        const headerEnd = buffer.indexOf('\r\n\r\n');
++        if (headerEnd === -1) break;
+ 
+-      if (buffer.length < bodyStart + contentLength) break;
++        const header = buffer.slice(0, headerEnd);
++        const match = header.match(/Content-Length:\s*(\d+)/i);
++        if (!match) {
++          buffer = buffer.slice(headerEnd + 4);
++          continue;
++        }
+ 
+-      const body = buffer.slice(bodyStart, bodyStart + contentLength);
+-      buffer = buffer.slice(bodyStart + contentLength);
++        const contentLength = parseInt(match[1]!, 10);
++        const bodyStart = headerEnd + 4;
+ 
+-      try {
+-        const req = JSON.parse(body) as MCPRequest;
+-        void handleRequest(client, req);
+-      } catch {
+-        // Skip malformed messages
++        if (buffer.length < bodyStart + contentLength) break;
++
++        const body = buffer.slice(bodyStart, bodyStart + contentLength);
++        buffer = buffer.slice(bodyStart + contentLength);
++        dispatch(body);
++        continue;
+       }
++
++      // Newline-delimited JSON — the MCP stdio default.
++      const newline = buffer.indexOf('\n');
++      if (newline === -1) break;
++
++      const line = buffer.slice(0, newline);
++      buffer = buffer.slice(newline + 1);
++      if (line.trim() !== '') dispatch(line);
+     }
+   });
+ 
