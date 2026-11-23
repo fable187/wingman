@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[oc]
+.venv
+
+# Downloaded by setup.ps1
+models/
+
+# Personal settings (copy local.example.bat)
+local.bat
+
+# Private, per-machine data: session log and not-yet-saved conversation text
+session.log
+pending_memory.json
+
+# Generated
+voice-samples/
+chat_panel_check.png
