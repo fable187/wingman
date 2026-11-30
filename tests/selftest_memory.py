@@ -27,9 +27,9 @@ cp.record("user", f"I'm setting up a lifecycle management rule on the storage ac
 cp.record("assistant", "Open the storage account, then Lifecycle management under Data management in the left menu.")
 cp.record("user", "Okay I'm in, I added the rule to move blobs to cool after 30 days but haven't saved it yet")
 cp.record("assistant", "Click Add at the bottom to save it.")
-assert mem.load_pending(), "transcript should be on disk until saved"
+assert mem.load_pending()[0], "transcript should be on disk until saved"
 cp.save_conversation(background=False)
-assert not mem.load_pending(), "pending file should be gone once the note is saved"
+assert not mem.load_pending()[0], "pending file should be gone once the note is saved"
 assert rg in cp.memory_text, f"new note should be loaded:\n{cp.memory_text}"
 print("session note saved and loaded: OK")
 print("   ", cp.memory_text.split("- ", 1)[1][:400])
@@ -72,12 +72,12 @@ print("checkpoint triggers (30 exchanges, 20 minutes): OK")
 
 # --- a failed save keeps the transcript and backs off instead of retrying every second
 real_save = cp2.memory.save
-cp2.memory.save = lambda note: (_ for _ in ()).throw(ConnectionError("MemForge down"))
+cp2.memory.save = lambda note, ns=None: (_ for _ in ()).throw(ConnectionError("MemForge down"))
 cp2.transcript = []
 cp2.record("user", f"Turned on blob versioning for stshoebox{tag}, now testing restoring a previous version")
 cp2.record("assistant", "Open the container, pick the blob, then the Versions tab.")
 cp2.save_conversation(background=False, why="test failure")
-assert len(cp2.transcript) == 2 and mem.load_pending(), "transcript must survive a failed save"
+assert len(cp2.transcript) == 2 and mem.load_pending()[0], "transcript must survive a failed save"
 assert cp2.save_due() == "", "must back off after a failure"
 print("failed save keeps everything and backs off: OK")
 
@@ -86,11 +86,11 @@ cp2.memory.save = real_save
 cp2.save_retry_at = 0
 cp2.save_conversation(background=False, why="test continuation")
 print("continuation note ->", cp2.last_note)
-assert "version" in cp2.last_note.lower() and not cp2.transcript and not mem.load_pending()
+assert "version" in cp2.last_note.lower() and not cp2.transcript and not mem.load_pending()[0]
 print("continuation note saved: OK")
 
 # --- off the record leaves nothing behind
 cp2.record("user", "something private")
 cp2.forget_conversation()
-assert not cp2.transcript and not mem.load_pending()
+assert not cp2.transcript and not mem.load_pending()[0]
 print("off the record: OK")
