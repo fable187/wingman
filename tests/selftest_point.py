@@ -33,6 +33,16 @@ def run(chunks, ret="RAW"):
 check("parse", c.parse_point('<point x="812" y="440">Save</point>') == (812.0, 440.0, "Save"))
 check("parse: y first, single quotes, extra attrs", c.parse_point("<point y='40' id=1 x='7.5'>the  gear\n icon</point>") == (7.5, 40.0, "the gear icon"))
 check("parse: missing y", c.parse_point('<point x="1">x</point>') is None)
+# Qwen 3.5 variants
+check("parse: bare pair", c.parse_point("<point>984 979</point>") == (984.0, 979.0, ""))
+check("parse: bare pair with comma", c.parse_point("<point>986,971</point>") == (986.0, 971.0, ""))
+check("parse: pair, stray quote, then label", c.parse_point('<point>412, 976">Search</point>') == (412.0, 976.0, "Search"),
+      str(c.parse_point('<point>412, 976">Search</point>')))
+check("parse: pair then label", c.parse_point("<point>412 976 Search box</point>") == (412.0, 976.0, "Search box"))
+check("parse: names dropped in the tag", c.parse_point("<point 980 94>Save</point>") == (980.0, 94.0, "Save"))
+check("parse: one number is not a point", c.parse_point("<point>412 Search</point>") is None)
+check("parse: words first is not a point", c.parse_point("<point>the 2 tabs</point>") is None)
+check("parse: numbers running into text", c.parse_point("<point>412 976px</point>") is None)
 
 # 2. Splitting a stream, tags cut at awkward places
 text, pts, ret = run(["Click the Save button, bottom right <po", 'int x="1300" ', 'y="790">Save</poi', "nt>. Then wait."])
@@ -86,6 +96,44 @@ sp = ClaudeBrain().system_prompt("<done>")[0]["text"]
 check("Claude prompt explains pointing", "<point x=" in sp)
 check("local prompt explains pointing", "<point x=" in c.SYSTEM_PROMPT.format(today="t", done="d", name="n", memory="",
                                                                             pointing=c.LOCAL_POINTING))
+
+# 6. A local model that copies history's [pointed at: X] instead of pointing
+check("the copied marker isn't spoken", c.clean_for_speech("Click it: [pointed at: start] .") == "Click it: .",
+      c.clean_for_speech("Click it: [pointed at: start] ."))
+check("local prompt says the marker draws nothing", "[pointed at: label]" in c.LOCAL_POINTING
+      and "draws nothing" in c.LOCAL_POINTING)
+rang = []
+app2 = c.Wingman.__new__(c.Wingman)
+app2.point_at = lambda p, image, gen, normalized=None: rang.append((p, image, gen, normalized))
+app2.point_by_label("Click that start file in Explorer: [pointed at: start] .", img, 7)
+check("a copied marker becomes a point to find by name", rang == [((None, None, "start"), img, 7, True)], str(rang))
+rang.clear()
+app2.point_by_label("No marker here.", img, 7)
+app2.point_by_label("Over there [pointed at: it]", img, 7)
+check("no marker, or a vague one: nothing", not rang, str(rang))
+
+# 7. Local models: find the thing by name on the whole screenshot, then the close-up
+c.SHOTS["by-name"] = c.Shot(0, 0, 2560, 1440, 1440, 810)  # no full-size copy, so no close-up: rings the found spot
+rings, asked = [], []
+app3 = c.Wingman.__new__(c.Wingman)
+app3.generation = 5
+app3.chat = SimpleNamespace(point=lambda x, y, l: rings.append((x, y, l)))
+found = [(73.0, 484.0)]
+app3._locate_local = lambda b64, w, h, label: (asked.append((b64, w, h, label)), found[0])[1]
+app3._refine_and_ring(c.SHOTS["by-name"], 300, 1300, "start.bat", None, 5, by_name="by-name")
+check("asks for it by name on the whole screenshot", asked == [("by-name", 1440, 810, "start.bat")], str(asked))
+check("and rings that, not the model's guess", rings == [(130, 860, "start.bat")], str(rings))
+found[0] = None
+app3._refine_and_ring(c.SHOTS["by-name"], 300, 1300, "start.bat", None, 5, by_name="by-name")
+check("not found by name: the model's guess", rings[-1] == (300, 1300, "start.bat"), str(rings[-1]))
+n = len(rings)
+app3._refine_and_ring(c.SHOTS["by-name"], None, None, "start.bat", None, 5, by_name="by-name")
+check("no guess and not found: no ring", len(rings) == n)
+found[0] = (73.0, 484.0)
+app3.generation = 6
+app3._refine_and_ring(c.SHOTS["by-name"], 300, 1300, "start.bat", None, 5, by_name="by-name")
+check("moved on meanwhile: no ring", len(rings) == n)
+check("vague labels aren't looked for", not c.named("it") and not c.named("") and c.named("Save"))
 
 print("\nall passed" if not failures else f"\n{failures} FAILED")
 sys.exit(1 if failures else 0)

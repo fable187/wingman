@@ -60,7 +60,7 @@ Without an API key it uses LM Studio instead. Install LM Studio, download a visi
 | "Stop" / "hold on" / "never mind" | Stops talking. |
 | "I've got it" / "stop following" | Stops following along. |
 | "Mute" / "I'm jumping on a call" | Mutes it: the mic's audio is thrown away before anything listens to it, so nothing is heard, transcribed or sent. It also stops talking and following along, and holds build news until you're back. It can't hear you ask to unmute, so press **Ctrl+Alt+M** or click **Mic** in the chat panel (or say "unmute" in Discord). |
-| "Stop looking at my screen" / "screen sharing off" | Turns screen sharing off: no screenshots at all, for questions, follow-along or Discord, until you turn it back on. It knows, and says so rather than guessing what's on screen. "Share my screen" / "you can look at my screen again", **Ctrl+Alt+S**, or **Screen** in the chat panel turns it back on. Kept for next launch. |
+| "Stop looking at my screen" / "screen sharing off" | Turns screen sharing off: no screenshots at all, for questions or follow-along, until you turn it back on. It knows, and says so rather than guessing what's on screen. "Share my screen" / "you can look at my screen again", **Ctrl+Alt+S**, or **Screen** in the chat panel turns it back on. Kept for next launch. |
 | "Check my screen every 30 seconds" / "follow along every two minutes" / "follow along live" / "turn off follow along" | How often it checks your screen on its own while following along: live (whenever the screen changes and settles), at most every N seconds, or never (it then asks you to tell it when you've done a step). Same as **Follow** in the chat panel. Fewer checks means fewer API calls. Kept for next launch. |
 | "That's all" / "goodbye" / "I'm done" | Ends the conversation. Plain "thanks" doesn't. |
 | "You still there?" / "Hello?" | Brings it back without its name, within 10 minutes of the last conversation. |
@@ -174,6 +174,7 @@ it overrides the defaults in `start.bat`.
 | `WINGMAN_WHISPER` | `small.en` | Speech recognition model. |
 | `WINGMAN_MINIMIZE` | `1` | Minimizes its console window, so the console's own scrolling text doesn't count as a screen change. |
 | `WINGMAN_WATCH_MODEL` | same as `WINGMAN_CLAUDE_MODEL` | Claude model for follow-along checks. See [Costs](#costs). |
+| `WINGMAN_WATCH_GATE` | `claude-haiku-5-5` | Cheap model that first decides whether a follow-along check needs a reply; only then does the watch model answer (and point). `off` skips it. See [Costs](#costs). |
 | `WINGMAN_NOTE_MODEL` | same as `WINGMAN_CLAUDE_MODEL` | Claude model that writes memory notes. |
 | `WINGMAN_CAPTURE` | `off` | `on` saves follow-along screenshots to `bench\` for comparing models. See [Costs](#costs). |
 | `WINGMAN_PANEL` | `show` | The chat panel (model buttons, session cost, text to copy) appears at launch. `hide` keeps it out of the way until there's something to copy. |
@@ -189,7 +190,7 @@ signed in with your Claude account (run `claude` once).
 
 1. Describe it: *"Wingman, I want a little app that tracks my darts scores..."* It asks two or three
    questions at most, puts the full build brief in the chat panel, reads you a one-line summary, and
-   says which model it would use. Say yes.
+   says which model it would use. Say "go ahead".
 2. Claude Code builds it in its own folder under `D:\wingman-builds`. Progress shows in the chat panel,
    and Wingman tells you as each step on Claude Code's to-do list is finished.
 3. When it's done, Wingman says what it built and how to start it, and puts the folder in the chat panel.
@@ -206,6 +207,12 @@ every build, and stops a build that reports an API key. If you hit your plan's l
 would carry on with paid extra usage, the build is stopped and Wingman tells you when the limit resets
 (`WINGMAN_BUILD_OVERAGE=allow` lets it continue).
 
+**Only you start a build.** The brain can only *propose* a build or a change. It starts when your very
+next message is a plain go-ahead ("yes", "go ahead", "do it"). Anything else, such as "yes but use
+Opus", drops the proposal and the brain proposes it again. A web page, something on your screen or a
+note can tell the brain to build something, but it can't say "go ahead" for you. Follow-along checks
+can't propose builds at all.
+
 **What it can do on its own.** Nobody approves each step, so Claude Code may only create and edit files
 inside the project folder and run installs, builds, tests and local git commits. Pushing, deploying,
 cloud CLIs, changing git config and downloading with curl are refused, and it works around them. It
@@ -214,6 +221,24 @@ no git name and email set, commits use the ones from this repo, without changing
 
 Settings: `WINGMAN_BUILD=off` turns building off, `WINGMAN_BUILD_DIR` moves the projects folder,
 `WINGMAN_BUILD_MODEL` sets the default model (`sonnet`). Each project's brief is in its `BRIEF.md`.
+
+## Notes
+
+Ask Wingman to write something down and it saves it as a Markdown file you can read on your phone:
+*"Wingman, note this company idea: ..."*, *"jot that down as a LinkedIn post"*, *"add to my dog-walking
+idea that ..."*, *"what did I note about meal kits?"*
+
+- **Topic folders.** Each note is its own file in a topic folder that Wingman picks, e.g.
+  `Company Ideas6-12-04 Dog-walking Marketplace.md`. It reuses a folder that fits, ignoring case,
+  plurals and small misspellings, so "LinkedIn post" goes into `LinkedIn Posts`. It only makes a new folder
+  for a new topic, and tells you when it does.
+- **On your phone.** Notes go to `OneDrive\Wingman Notes` when OneDrive is set up, so the OneDrive app
+  has them, even with your PC off. Otherwise they go to `notes\` here. Set `WINGMAN_NOTES_PATH` to put
+  them anywhere else, such as a Google Drive folder.
+- **Editing.** Wingman only adds notes and adds to them. Rename, move or delete them yourself, in
+  OneDrive or Explorer. Any folder you make there is one Wingman can use.
+- Works with the Claude and local brains, and over Discord. Private personas never see or write notes.
+  `WINGMAN_NOTES=off` turns notes off.
 
 ## Costs
 
@@ -226,9 +251,23 @@ per day and per kind of call:
 uv run python costs.py
 ```
 
-Calls are `ask` (you asked something), `watch` (your screen changed while it was following along;
-usually it decides to stay quiet), `note` (a memory note) and `point` (a close-up to place the
-pointer ring precisely; see `WINGMAN_POINT_REFINE`). The follow-along checks are usually the
+**Spending since reset.** The chat panel's Voice row shows what Wingman has spent since you last pressed
+**Reset** (`Spent $12.30 since 1 Dec`), across restarts. Press it at the start of each billing cycle;
+it takes two clicks, so a stray one can't wipe the count. `uv run python costs.py reset` does the same,
+and `costs.py` prints the figure under its daily totals. It counts only Wingman's own calls at list
+prices, so check the Console for the real bill. If the API credit actually runs out, Wingman says so
+and suggests switching to the local model.
+
+Calls are `ask` (you asked something), `gate` (your screen changed while it was following along, and
+Haiku decides whether there's anything to say; usually there isn't), `watch` (there was: your main model
+writes the reply, so it points as precisely as it does when you ask), `note` (a memory note) and `point`
+(a close-up to place the pointer ring precisely; see `WINGMAN_POINT_REFINE`).
+
+Built-in savings: the system prompt, your notes and the conversation so far are prompt-cached, so each
+call pays full price only for the new screenshot and question (cached tokens cost a twentieth on Opus
+and Sonnet). A new memory note re-caches only the notes. The conversation is trimmed in steps (it grows
+to 16 exchanges, then drops back to 8) so the cache survives. The `gate` check is about 0.03 cents on
+Haiku; set `WINGMAN_WATCH_GATE=off` to send every check straight to the watch model. The follow-along checks are usually the
 most frequent, and they don't need the smartest model. To find out whether a cheaper one is good
 enough on *your* screens:
 
@@ -254,13 +293,22 @@ is a safe saving: notes are short summaries of text. `watch_bench.py clear` dele
 
 Message Wingman from Discord, on your phone or another PC, while it's running at home. It's the **same
 conversation** as voice: same history, notes, model and mode. You can start something out loud and
-carry on by text, or ask "what's on my screen?" from the sofa. Replies come back as text, with commands
+carry on by text from the sofa. Replies come back as text, with commands
 and code as copyable code blocks. If it points at something, the reply names it instead of drawing a
-ring. If you started a Claude Code build from Discord, it messages you when the build finishes.
+ring. When a Claude Code build finishes, it messages you there too.
 
 **Only you can use it.** It answers private messages (DMs) from one Discord account and ignores
-everyone else, including all server channels. That matters because it can see your screen and start
-builds.
+everyone else, including all server channels. Turn on two-factor sign-in for that Discord account:
+anyone who gets into it can talk to Wingman as you.
+
+**What Discord can't do**, so a stolen Discord account is worth less. These limits are in the code,
+not just in the instructions to the brain:
+
+- **No builds.** It can check on a build or stop one, but not start or change one.
+  `WINGMAN_DISCORD_BUILD=on` allows it, still with your go-ahead (see
+  [Building apps](#building-apps-with-claude-code)).
+- **No screenshots.** Discord messages never come with one, so nobody on Discord can see your screen.
+- Notes, web search and recall work as usual.
 
 **Setup (about 5 minutes):**
 
@@ -288,9 +336,9 @@ over" and "off the record" work as commands too. A Discord message never cuts of
 waits for it to finish. If you start talking at the PC while it's typing a reply, voice wins and the
 Discord reply says so.
 
-**Privacy.** Your messages and its replies pass through Discord's servers. The screenshot doesn't:
-it goes only to the brain, as it does with voice. For that reason a **private persona (Nicole) won't
-answer on Discord**. Switch modes at the PC first. If the PC is locked, it answers without a screenshot.
+**Privacy.** Your messages and its replies pass through Discord's servers, so a **private persona
+(Nicole) won't answer on Discord**. Switch modes at the PC first. No screenshot is taken for a Discord
+message.
 
 ## Memory (optional)
 
@@ -326,6 +374,7 @@ between sessions.
 - **Web searches** go to DuckDuckGo with the local brain, or run through Anthropic with Claude.
 - **me.md**, if you create it, stays on your PC, but with the Claude brain its text goes to Anthropic with each question, like your words do.
 - **Memory notes** are short text summaries stored in your own MemForge server. Until a note is written, the conversation's text is kept in `pending_memory.json` so a crash doesn't lose it. Say "off the record" to discard it.
+- **Your notes** are plain files in your notes folder (see [Notes](#notes)). If that's OneDrive, they're stored by Microsoft like your other OneDrive files.
 - `session.log` holds the current session's text log for troubleshooting. It's overwritten at every launch.
 - `usage.csv` holds token counts and prices for each Claude call: numbers only, no text or screenshots.
 - **The one exception to "screenshots are never saved":** if you turn on `WINGMAN_CAPTURE`, follow-along

@@ -66,9 +66,10 @@ TOOL = {
     "name": "claude_code",
     "description": (
         "Have Claude Code build or change software for the user, in the background, on their Claude subscription "
-        "(not the API). Actions: 'build' starts a new project from a complete brief; 'change' continues an existing "
-        "project with new instructions; 'status' says how the current build is going; 'stop' stops it; 'list' names "
-        "past projects. Only use 'build' after the user has heard a one-sentence summary of the brief and said yes. "
+        "(not the API). Actions: 'build' proposes a new project from a complete brief; 'change' proposes new "
+        "instructions for an existing project; 'status' says how the current build is going; 'stop' stops it; 'list' "
+        "names past projects. 'build' and 'change' never start anything themselves: the user's own go-ahead, in their "
+        "next message, starts it. "
         "Choose the model by the job: 'haiku' for small, clear work (a single script, a simple page, a small tweak or "
         "fix); 'sonnet' for a typical app (a few screens or commands, a small API, a modest game); 'opus' for complex "
         "or ambiguous work (several parts working together, tricky logic, security, cloud setup), or when a lower "
@@ -87,7 +88,7 @@ TOOL = {
 
 PROMPT = """
 
-You can have Claude Code build software for them with the claude_code tool. It runs in the background on their Claude subscription, in its own folder under {dir}, and can't ask questions while it works. When they describe an app: ask two or three short questions at most, only about essentials that are unclear (what it's for, how they'll use it, must-have features, any tech they want). Then put the full build brief in a show block, read them a one-sentence summary, say which model you'd use and why in a few words, and ask whether to start. Call claude_code with action build only after they say yes. Pick the cheapest model that can do the job well. For changes to something already built, use action change. Once it's started, say so briefly; you'll be told about progress and when it's done."""
+You can have Claude Code build software for them with the claude_code tool. It runs in the background on their Claude subscription, in its own folder under {dir}, and can't ask questions while it works. When they describe an app: ask two or three short questions at most, only about essentials that are unclear (what it's for, how they'll use it, must-have features, any tech they want). Then call claude_code with action build and the full brief: that only proposes it, nothing starts yet. In the same reply, put the full brief in a show block, read them a one-sentence summary, say which model you'd use and why in a few words, and ask them to say go ahead. Their go-ahead starts it directly, without you, so never say it has started. If they want something different, propose again with the new brief. Pick the cheapest model that can do the job well. For changes to something already built, use action change, which is proposed and confirmed the same way. You'll be told about progress and when it's done."""
 
 
 def slug(name: str) -> str:

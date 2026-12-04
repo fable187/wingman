@@ -71,7 +71,8 @@ app.point_at = lambda *a, **k: check("points don't ring the real screen", False)
 app.show_in_chat = lambda *a, **k: check("shows don't go to the panel", False)
 
 r = app.text_reply("how do I list my storage accounts")
-check("asked with the Discord note", seen[-1][0].startswith(c.DISCORD_NOTE) and seen[-1][1] == "SHOT")
+check("asked with the Discord note", seen[-1][0].startswith(c.DISCORD_NOTE))
+check("never sends a screenshot", seen[-1][1] is None, str(seen[-1][1])[:20])
 check("show block becomes a code block", "```\naz storage account list\n```" in r, r)
 check("point described", "**Create**" in r, r)
 check("no raw tags", "<show>" not in r and "<point" not in r, r)
@@ -80,9 +81,6 @@ check("joins the shared history", len(app.history) == 2 and "storage" in app.his
 r = app.text_reply("thanks")
 check("done mark stripped", r == "Sure thing.", r)
 
-c.screenshot_b64 = lambda: (_ for _ in ()).throw(OSError("locked"))
-app.text_reply("hello again")
-check("locked PC: blank screenshot stands in", seen[-1][1] == c.BLANK_SHOT)
 
 before = len(app.history)
 r = app.text_reply("a slow one")

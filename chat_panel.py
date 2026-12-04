@@ -96,6 +96,15 @@ class ChatPanel:
         """Short text beside the model buttons, e.g. this session's cost."""
         self.q.put(("info", text))
 
+    def set_spend(self, text: str) -> None:
+        """'Spent $12.30 since 1 Dec', on the Voice row, beside the Reset button."""
+        self.q.put(("spend", text))
+
+    def set_spend_reset(self, on_reset) -> None:
+        """Show the Reset button. It takes two clicks (a stray click can't wipe the count; a dialog would
+        take focus). on_reset() runs on the Tk thread, so it must hand real work to another thread."""
+        self.q.put(("spend_reset", on_reset))
+
     def set_build(self, text: str) -> None:
         """One line of Claude Code build progress under the model buttons; empty hides it."""
         self.q.put(("build", text))
@@ -150,6 +159,14 @@ class ChatPanel:
         self.voice_current = ""
         self.voice_open = False
         self.voice_toggle: tk.Label | None = None
+        # Spending since the last Reset, at the right of the Voice row (kept when the voices are rebuilt).
+        self.spend_box = tk.Frame(self.voice_bar, bg=BG)
+        self.spend_box.pack(side="right")
+        self.spend_reset = tk.Label(self.spend_box, text="Reset", bg=CODE_BG, fg=FG, font=("Segoe UI", 8),
+                                    padx=5, pady=0, cursor="hand2")
+        self.spend_label = tk.Label(self.spend_box, text="", bg=BG, fg=MUTED, font=("Segoe UI", 9))
+        self.spend_label.pack(side="left", padx=(0, 4))
+        self.spend_armed = None  # the pending "click again" timer
         # Claude Code build progress, shown only while there's a build.
         self.build = tk.Label(root, text="", bg=BG, fg="#f0b232", font=("Segoe UI", 9), anchor="w",
                               justify="left", wraplength=int(310 * scale))
@@ -213,6 +230,12 @@ class ChatPanel:
                     self._make_controls(*args)
                 elif kind == "controls_state":
                     self._mark_controls(*args)
+                elif kind == "spend":
+                    self.spend_label.configure(text=args[0])
+                elif kind == "spend_reset":
+                    self.on_reset = args[0]
+                    self.spend_reset.pack(side="left")
+                    self.spend_reset.bind("<Button-1>", lambda e: self._click_reset(self.on_reset))
                 elif kind == "info":
                     self.info.configure(text=args[0])
                 elif kind == "reveal":
@@ -251,6 +274,22 @@ class ChatPanel:
         if copy:
             self._copy(text)
         self._appear()
+
+    def _click_reset(self, on_reset) -> None:
+        """First click arms it for 4 seconds ("Sure?"); a second click in that time resets."""
+        def disarm() -> None:
+            self.spend_armed = None
+            self.spend_reset.configure(text="Reset", bg=CODE_BG)
+
+        if self.spend_armed is None:
+            self.spend_reset.configure(text="Sure? Click again", bg=OFF_RED)
+            self.spend_armed = self.root.after(4000, disarm)
+            return
+        self.root.after_cancel(self.spend_armed)
+        disarm()
+        self.status.configure(text="spending count reset")
+        self.root.after(4000, lambda: self.status.configure(text=""))
+        on_reset()
 
     def _make_controls(self, mic_on, screen_on, follow, follow_choices, on_mic, on_screen, on_follow, keys) -> None:
         for w in self.control_bar.winfo_children():
@@ -368,7 +407,8 @@ class ChatPanel:
 
     def _make_voices(self, choices, current: str, on_pick) -> None:
         for w in list(self.voice_bar.winfo_children()) + list(self.voice_grid.winfo_children()):
-            w.destroy()
+            if w is not self.spend_box:
+                w.destroy()
         self.voice_buttons.clear()
         tk.Label(self.voice_bar, text="Voice", bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(side="left", padx=(0, 6))
         self.voice_toggle = tk.Label(self.voice_bar, text="", bg=CODE_BG, fg=FG, font=("Segoe UI", 9),
@@ -464,6 +504,10 @@ class Pointer:
         u = ctypes.windll.user32
         u.SetWindowLongW(self.hwnd, GWL_EXSTYLE, u.GetWindowLongW(self.hwnd, GWL_EXSTYLE)
                          | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST)
+        # Hidden from screen capture (you still see it), so Wingman's own screenshots never contain the ring:
+        # otherwise follow-along reads its appearance as a screen change, and the brain sees a labelled ring
+        # it may point at instead of the real thing. WDA_EXCLUDEFROMCAPTURE needs Windows 10 2004 or later.
+        u.SetWindowDisplayAffinity(self.hwnd, 0x11)
         self.job = None
         self.started = 0.0
         self.where: tuple[int, int, str] | None = None

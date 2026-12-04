@@ -18,6 +18,8 @@ rem set WINGMAN_CLAUDE_EFFORT=medium
 rem Cheaper models for follow-along checks and memory notes (see "Costs" in README.md):
 rem set WINGMAN_WATCH_MODEL=claude-haiku-5-5
 rem set WINGMAN_NOTE_MODEL=claude-haiku-5-5
+rem Haiku first decides whether a follow-along check needs a reply (default); off sends all to the watch model:
+rem set WINGMAN_WATCH_GATE=off
 rem Save follow-along screenshots to bench\ for tools\watch_bench.py (turn off when you have enough):
 rem set WINGMAN_CAPTURE=on
 
@@ -48,10 +50,16 @@ rem --- Voice: "uv run python tools\voice_samples.py" writes a sample of each vo
 rem set WINGMAN_VOICE=af_heart
 rem set WINGMAN_SPEED=1.0
 
+rem --- Notes you ask it to write down (see "Notes" in README). Default: OneDrive\Wingman Notes
+rem set WINGMAN_NOTES_PATH=%OneDrive%\Wingman Notes
+rem set WINGMAN_NOTES=off
+
 rem --- Chat with it on Discord (optional; see "Chat on Discord" in README). Only DMs from this
 rem     user ID are answered. Keep the token secret: local.bat isn't committed.
 rem set WINGMAN_DISCORD_TOKEN=your-bot-token
 rem set WINGMAN_DISCORD_OWNER=123456789012345678
+rem Builds from Discord (off by default; still need your go-ahead):
+rem set WINGMAN_DISCORD_BUILD=on
 
 rem --- Long-term memory in MemForge (optional; see README)
 rem set MEMFORGE_TOKEN=your-memforge-token

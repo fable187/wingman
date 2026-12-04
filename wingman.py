@@ -117,17 +117,19 @@ WAIT_MARK = "WAIT"
 CLAUDE_WATCH_TEXT = "[Screen changed and settled. The user didn't say anything.]"
 # Starts each message typed in Discord (see text_reply). Kept in history, so later turns know which were typed.
 DISCORD_NOTE = ("[Typed in Discord, maybe from their phone away from the PC. Your reply is shown as text, not "
-                "spoken: Discord markdown is fine, keep it chat-length, and don't assume they can see the screen.] ")
+                "spoken: Discord markdown is fine, keep it chat-length. No screenshot comes with Discord messages, "
+                "so you can't see their screen now; don't guess what's on it.] ")
+# Discord can be reached from anywhere, so what it may do is limited in code, not only in the prompt:
+# it never gets a screenshot, and builds from Discord are off unless WINGMAN_DISCORD_BUILD=on.
+DISCORD_BUILD = os.environ.get("WINGMAN_DISCORD_BUILD", "off").lower() in ("on", "1", "yes", "true")
+# A proposed build starts only when the user's very next message is a plain go-ahead (see confirm_build).
+_YES = r"(yes|yeah|yep|yup|sure|ok(ay)?|alright|great|perfect|please)"
+_GO = r"(go( ahead)?|do it|start( it| the build)?|build it|go for it|let'?s (do it|go)|sounds good|please do|make it)"
+CONFIRM_RE = re.compile(rf"({_YES}[ ,]*)*({_GO}|{_YES})([ ,]*(please|then|now))*", re.I)
+BUILD_CONFIRM_SECONDS = 600
+_TURN = threading.local()  # who the reply being written is for: "voice", "discord" or "watch" (set in _ask)
 
 
-def _blank_shot() -> str:
-    """Stands in for a screenshot that can't be taken (a locked PC), since every message carries one."""
-    buf = io.BytesIO()
-    Image.new("RGB", (320, 180)).save(buf, "JPEG")
-    return base64.b64encode(buf.getvalue()).decode()
-
-
-BLANK_SHOT = _blank_shot()
 WATCH_PROMPT = (
     "(Automatic check. The user didn't say anything; their screen just changed and settled, "
     "and this is the new screenshot.) Compare it with the step you last gave them. "
@@ -137,7 +139,17 @@ WATCH_PROMPT = (
     f"what you already told them, reply with exactly {WAIT_MARK} and nothing else. Silence is fine; "
     "they heard you the first time."
 )
-HISTORY_TURNS = 8
+HISTORY_TURNS = 8  # exchanges always kept (it may hold up to twice this; see trim_history)
+
+
+def trim_history(history: list[dict]) -> list[dict]:
+    """Keep the conversation from growing forever, in steps rather than one exchange at a time: dropping
+    the oldest exchange on every turn would change the start of the history every turn, and the prompt
+    cache only matches an unchanged start. So it grows to 2x HISTORY_TURNS exchanges, then drops back to
+    HISTORY_TURNS, and stays cacheable in between."""
+    if len(history) > HISTORY_TURNS * 4:
+        return history[-HISTORY_TURNS * 2:]
+    return history
 MAX_TOOL_ROUNDS = 4
 # Memory: after this long without talking, the conversation is written up as a note in MemForge.
 SAVE_IDLE_SECONDS = float(os.environ.get("WINGMAN_SAVE_IDLE", "180"))
@@ -274,8 +286,11 @@ TOOLS = [
 ]
 RECALL = None  # set to Memory.search when memory is available
 BUILD = None   # set to the Claude Code builder's tool handler when it's available
+NOTES = None   # set to the notes tool's handler when notes are on (notes.py)
 
 import builder as builder_mod  # noqa: E402  (Claude Code builds; see builder.py)
+import notes as notes_mod  # noqa: E402  (your notes, as Markdown files in topic folders; see notes.py)
+import costs as costs_mod  # noqa: E402  (prices, usage log, and the remaining API credit estimate)
 import modes as _modes  # noqa: E402  (what it's helping with, and personas; see modes.py)
 import controls  # noqa: E402  (mute, screen sharing, follow-along pace; see controls.py)
 
@@ -285,6 +300,9 @@ BUILD_ON = os.environ.get("WINGMAN_BUILD", "on").lower() not in ("0", "off", "no
 BUILD_TOOL_LOCAL = {"type": "function", "function": {
     "name": builder_mod.TOOL["name"], "description": builder_mod.TOOL["description"],
     "parameters": builder_mod.TOOL["input_schema"]}}
+NOTES_TOOL_LOCAL = {"type": "function", "function": {
+    "name": notes_mod.TOOL["name"], "description": notes_mod.TOOL["description"],
+    "parameters": notes_mod.TOOL["input_schema"]}}
 # Free voice shortcuts (no brain call): "how's the build going?", "stop the build".
 BUILD_STATUS_RE = re.compile(r"\b(how'?s|how is|status of|check on|update on)\s+(the\s+|my\s+)?(build|claude code)\b"
                              r"|\bis (the build|claude code) (done|finished|ready)\b", re.I)
@@ -293,7 +311,7 @@ BUILD_STOP_RE = re.compile(r"\b(stop|cancel|kill|abort)\s+(the\s+|that\s+)?(buil
 # Added to the local brain's prompt when pointing is on. Qwen-VL models locate things on a 0-1000 scale.
 LOCAL_POINTING = """
 
-You can also point at things on their screen. Whenever you tell them to click, find or look at a specific thing that's visible in the latest screenshot, point at it: right after you mention it, write <point x="X" y="Y">label</point>, where X and Y give the centre of that thing on a 0 to 1000 scale (0,0 is the top left corner, 1000,1000 the bottom right) and the label is its name in one to three words, like "Create" or "Access keys". A glowing ring appears there on their real screen for a few seconds; the tag isn't spoken. Point at one thing per reply, two at most, never at something you can't see, and still say in words where it is."""
+You can also highlight things on their screen: you point at a spot and a glowing ring with a label appears around it on their real screen. Pointing isn't clicking, so it's something you can do. When they ask you to highlight, circle, ring, show them or point at something, do it this way, and never say you can't highlight or point at things. If they ask without saying what, point at the thing you're talking about, or ask which thing in one short question. Whenever you tell them to click, find or look at a specific thing that's visible in the latest screenshot, point at it: right after you mention it, write <point x="X" y="Y">label</point>, where X and Y give the centre of that thing on a 0 to 1000 scale (0,0 is the top left corner, 1000,1000 the bottom right) and the label is its name in one to three words, like "Create" or "Access keys". A glowing ring appears there on their real screen for a few seconds; the tag isn't spoken. Point at one thing per reply, two at most, never at something you can't see, and still say in words where it is. Earlier replies show where you pointed as [pointed at: label]. That's only a record: writing it draws nothing. To point now, always write a new <point x="X" y="Y">label</point> tag, from the latest screenshot."""
 
 
 # Text-only log of the current session (what was heard and said, never screenshots), for
@@ -383,6 +401,8 @@ def run_tool(name: str, args: dict) -> str:
         return "\n\n".join(found) if found else "No notes matched."
     if name == "claude_code" and BUILD:
         return BUILD(args)
+    if name == "notes" and NOTES:
+        return NOTES(args)
     return f"Unknown tool {name}"
 
 
@@ -751,6 +771,7 @@ def is_wait(text: str) -> bool:
 def clean_for_speech(text: str) -> str:
     text = text.replace(DONE_MARK, " ")
     text = POINT_RE.sub(" ", text)
+    text = POINTED_RE.sub(" ", text)
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
     text = re.sub(r"https?://\S+", "", text)
     text = re.sub(r"[*_#`>|]", "", text)
@@ -809,6 +830,13 @@ SHOW_OPEN, SHOW_CLOSE = "<show>", "</show>"
 SHOW_RE = re.compile(r"<show>(.*?)</show>", re.S)
 POINT_OPEN, POINT_CLOSE = "<point", "</point>"
 POINT_RE = re.compile(r"<point\b([^>]*)>(.*?)</point>", re.S)
+# How history records a point (history_text). Small local models sometimes copy it instead of pointing.
+POINTED_RE = re.compile(r"\[pointed at:\s*([^\]]*)\]")
+
+
+def named(label: str) -> bool:
+    """Is this point label something that can be looked for on screen (not empty, "it" or "here")?"""
+    return bool(label) and label.strip().lower() not in ("it", "here", "this", "there")
 _COORD_RE = re.compile(r"""\b([xy])\s*=\s*["']?\s*(-?\d+(?:\.\d+)?)""")
 
 
@@ -822,11 +850,15 @@ def parse_point(tag: str) -> tuple[float, float, str] | None:
         # Some models (Qwen 3.5 and later) drop the names: <point 980 94>. Two bare numbers are x then y.
         nums = re.findall(r"-?\d+(?:\.\d+)?", m.group(1))
         if len(nums) != 2 or re.search(r"[A-Za-z]", m.group(1)):
-            # ...or put them where the label goes: <point>984 979</point>, with no label.
-            if m.group(1).strip() or not re.fullmatch(r"\s*-?\d+(?:\.\d+)?[\s,]+-?\d+(?:\.\d+)?\s*", m.group(2)):
+            # ...or put them where the label goes: <point>984 979</point>, sometimes with the label after
+            # them and a stray quote: <point>412, 976">Search</point>.
+            inside = re.fullmatch(r"\s*(-?\d+(?:\.\d+)?)[\s,]+(-?\d+(?:\.\d+)?)(?:\s*[\"'>]+)?(.*)", m.group(2), re.S)
+            if m.group(1).strip() or not inside:
                 return None
-            x, y = re.findall(r"-?\d+(?:\.\d+)?", m.group(2))
-            return float(x), float(y), ""
+            label = inside.group(3)
+            if label and not label[0].isspace() and inside.string[inside.end(2):inside.start(3)] == "":
+                return None  # "984 979px": the numbers run into text, so it isn't a bare pair
+            return float(inside.group(1)), float(inside.group(2)), re.sub(r"\s+", " ", label).strip()
         coords = {"x": float(nums[0]), "y": float(nums[1])}
     return coords["x"], coords["y"], re.sub(r"\s+", " ", m.group(2)).strip()
 
@@ -912,12 +944,15 @@ def split_shows(pieces, on_show):
 
 def history_text(answer: str) -> str:
     """The reply as remembered: spoken parts cleaned, shown text kept exactly, points noted."""
-    answer = POINT_RE.sub(lambda m: f" [pointed at: {m.group(2).strip() or 'it'}] ", answer)
+    # Points become a placeholder that cleaning leaves alone (it strips [pointed at: ...], which a local
+    # model may have written itself), then the marker.
+    answer = POINT_RE.sub(lambda m: f" \x00{m.group(2).strip() or 'it'}\x00 ", answer)
     parts = SHOW_RE.split(answer)
-    return " ".join(filter(None, (
+    text = " ".join(filter(None, (
         f"[put in the chat panel and copied: {p.strip()}]" if i % 2 else clean_for_speech(p)
         for i, p in enumerate(parts)
     )))
+    return re.sub(r"\x00([^\x00]*)\x00", r"[pointed at: \1]", text)
 
 
 class Wingman:
@@ -993,12 +1028,18 @@ class Wingman:
         self.discord = None  # Discord bridge (discord_bridge.py), started in run() when configured
         # Claude Code builds apps you describe, on your Claude subscription (builder.py).
         self.announcements: queue.Queue = queue.Queue()
+        self.pending_build = None  # a build the brain proposed, waiting for your go-ahead (confirm_build)
         self.builder = None
         if BUILD_ON:
             b = builder_mod.Builder(self._on_build)
             if b.cmd:
                 global BUILD
                 self.builder, BUILD = b, self._build_tool
+        # Notes you ask it to write down, in topic folders under a synced folder (notes.py).
+        self.notes = notes_mod.Notes() if notes_mod.ON else None
+        if self.notes:
+            global NOTES
+            NOTES = self._notes_tool
         import memory as mem
         import modes
 
@@ -1405,7 +1446,7 @@ class Wingman:
                 {"role": "user", "content": f"[earlier, on a screen that may have changed since] {question}"},
                 {"role": "assistant", "content": spoken + " [you were cut off here; they heard this much]"},
             ]
-            self.history = self.history[-HISTORY_TURNS * 2:]
+            self.history = trim_history(self.history)
 
     # --- mic events
     def on_speech_start(self) -> None:
@@ -1489,6 +1530,12 @@ class Wingman:
             low = question.lower().strip(" .!?,")
             if not low:
                 self.speaker.say("Yes?")
+                self.stay_engaged()
+                return
+            started = self.confirm_build(low, "voice")  # first, so no other message can count as a go-ahead
+            if started:
+                self.speaker.say(started)
+                self.remember_exchange(question, started)
                 self.stay_engaged()
                 return
             if low in STOP_PHRASES:
@@ -1635,6 +1682,10 @@ class Wingman:
     @staticmethod
     def _hint(e: Exception) -> str:
         s = str(e).lower()
+        if "credit balance" in s:  # Anthropic: "Your credit balance is too low to access the Anthropic API"
+            log("cost", "the API says the credit has run out")
+            return ("Your Anthropic API credit has run out. Top it up on the Billing page in the Console, or say "
+                    "switch to local to keep going on this PC.")
         if "context size" in s or "context length" in s:
             threading.Thread(target=ensure_local_context, kwargs={"model": _CURRENT_LOCAL}, daemon=True).start()
             return "The local model was loaded with too little memory for our conversation. I'm reloading it now; ask me again in a few seconds."
@@ -1681,6 +1732,10 @@ class Wingman:
             return (f"{self.mode.persona or self.mode.name} is local-only, so I don't take Discord messages "
                     "in that mode. Switch to another mode at the PC first.")
         low = text.lower().strip(" .!?,")
+        started = self.confirm_build(low, "discord")  # first, so no other message can count as a go-ahead
+        if started:
+            self.remember_exchange(DISCORD_NOTE + text, started)
+            return started
         m = MODEL_RE.fullmatch(low)
         if m:
             word = (m.group("a") or m.group("b")).lower()
@@ -1711,15 +1766,11 @@ class Wingman:
             return "Done, I won't keep any notes on this conversation."
         with self.turn:  # after any spoken reply or follow-along check that's under way
             log("discord", text)
-            try:
-                image = screenshot_b64() if self.screen_on else None
-            except Exception as e:  # e.g. the PC is locked
-                log("discord", f"no screenshot ({e!r})")
-                image = BLANK_SHOT
             gen = self.generation  # not bumped: a Discord message mustn't cut off what it's saying
             shown: list[str] = []
             pointed: list[str] = []
-            pieces = self._ask(DISCORD_NOTE + text, image, gen, auto=False,
+            # Never a screenshot: whoever holds your Discord account mustn't see your screen.
+            pieces = self._ask(DISCORD_NOTE + text, None, gen, auto=False, source="discord",
                                on_show=shown.append, on_point=lambda p: pointed.append(p[2]))
             said = "".join(pieces)
         if gen != self.generation:
@@ -1750,14 +1801,28 @@ class Wingman:
         x, y, label = point
         if normalized is None:
             normalized = self.claude is None
-        sx, sy = shot.to_screen(x, y, normalized=normalized)  # local Qwen-VL models use 0-1000
+        # x None: a local reply named the thing without a position (point_by_label), so find it by name.
+        sx, sy = shot.to_screen(x, y, normalized=normalized) if x is not None else (None, None)  # local: 0-1000
         locate = self._locator(local=normalized) if shot.full is not None else None
         if locate:
             # Off the reply's thread, so speech carries on; the ring appears when the close-up is back.
-            threading.Thread(target=self._refine_and_ring, args=(shot, sx, sy, label, locate, gen),
+            # A local model's own guess is often far off (100-250px on a 1440p screen), but asked to locate
+            # the thing by name, in the format it was trained on, it's close: so it does that first.
+            by_name = image if normalized and named(label) else None
+            threading.Thread(target=self._refine_and_ring, args=(shot, sx, sy, label, locate, gen, by_name),
                              daemon=True, name="point-refine").start()
             return
-        self._ring(sx, sy, label)
+        if sx is not None:
+            self._ring(sx, sy, label)
+
+    def point_by_label(self, answer: str, image: str, gen: int) -> None:
+        """A local model that wrote [pointed at: Save] (copying how history records a point) instead of a
+        <point> tag: find "Save" on the screenshot it saw, then ring it as if it had pointed."""
+        m = POINTED_RE.search(answer or "")
+        label = m.group(1).strip() if m else ""
+        if named(label):
+            log("point", f"{label}: the reply named it without a position, so I'll look for it on the screenshot")
+            self.point_at((None, None, label), image, gen, normalized=True)
 
     def _ring(self, sx: int, sy: int, label: str, note: str = "") -> None:
         log("point", f"{label or 'here'} at {sx},{sy}{note}")
@@ -1766,7 +1831,23 @@ class Wingman:
         if self.chat:
             self.chat.point(sx, sy, label)
 
-    def _refine_and_ring(self, shot: Shot, sx: int, sy: int, label: str, locate, gen: int) -> None:
+    def _refine_and_ring(self, shot: Shot, sx, sy, label: str, locate, gen: int, by_name: str | None = None) -> None:
+        """Ring the spot after a sharp close-up around it. With by_name (the screenshot, for a local model),
+        first find the thing by its label on the whole screenshot, and use that instead of the model's guess."""
+        note = ""
+        if by_name:
+            try:
+                xy = self._locate_local(by_name, shot.img_w, shot.img_h, label)
+            except Exception as e:
+                log("point", f"(finding {label!r} by name failed: {e!r})")
+                xy = None
+            if xy:
+                fx, fy = shot.to_screen(*xy)
+                note = f"; found by name, its own guess was {sx},{sy}" if sx is not None else "; found by name"
+                sx, sy = fx, fy
+        if sx is None:
+            log("point", f"(couldn't find {label!r} on screen)")
+            return
         try:
             better = refine_point(shot, sx, sy, label, locate)
         except Exception as e:
@@ -1776,9 +1857,9 @@ class Wingman:
             return  # they've moved on while it looked
         if better:
             moved = round(((better[0] - sx) ** 2 + (better[1] - sy) ** 2) ** 0.5)
-            self._ring(*better, label, note=f" (close-up moved it {moved}px)")
+            self._ring(*better, label, note=f" (close-up moved it {moved}px from {sx},{sy}{note})")
         else:
-            self._ring(sx, sy, label, note=" (close-up didn't find it; first guess)")
+            self._ring(sx, sy, label, note=f" (close-up didn't find it; first guess{note})")
 
     def _locator(self, local: bool):
         """The close-up lookup for the brain in use, or None when it isn't worth it (see POINT_REFINE)."""
@@ -1826,6 +1907,7 @@ class Wingman:
                 on_follow=lambda s: bg(self.set_follow, s),
                 keys=(controls.show_key(controls.MUTE_KEY) if controls.hotkey_on(controls.MUTE_KEY) else "",
                       controls.show_key(controls.SCREEN_KEY) if controls.hotkey_on(controls.SCREEN_KEY) else ""))
+            self.chat.set_spend_reset(lambda: threading.Thread(target=self.reset_spend, daemon=True).start())
             self._show_cost()
         except Exception as e:
             log("warn", f"chat panel unavailable: {e!r}")
@@ -1995,6 +2077,16 @@ class Wingman:
     def _show_cost(self) -> None:
         if self.chat and self.ledger:
             self.chat.set_info(f"${self.ledger.total:.2f} this session")
+            self.chat.set_spend(f"Spent ${self.ledger.since_reset:.2f} since {costs_mod.since_label(self.ledger.csv_path or costs_mod.USAGE_CSV)}")
+
+    def reset_spend(self) -> None:
+        """The chat panel's Reset button (e.g. at the start of a billing cycle): count from $0 again."""
+        if self.ledger:
+            self.ledger.reset()
+        else:
+            costs_mod.reset_spend()
+        log("cost", "spending count reset to $0.00")
+        self._show_cost()
 
     def context_note(self) -> str:
         """What the brain must know about the controls right now, put in front of this message only
@@ -2017,7 +2109,11 @@ class Wingman:
                          "so you may see several steps' progress at once.")
         return "".join(f"[{n}] " for n in notes)
 
-    def _ask(self, question: str, image: str | None, gen: int, auto: bool, on_show=None, on_point=None):
+    def _ask(self, question: str, image: str | None, gen: int, auto: bool, on_show=None, on_point=None,
+             source: str = "voice"):
+        # Tool handlers check who this reply is for (_build_tool). A generator runs on the thread that reads it,
+        # and every reply is read on one thread, so a thread-local is exact.
+        _TURN.source = "watch" if auto else source
         # Decided once per reply, even if you switch models meanwhile. A private mode is always local.
         local = self.claude is None or self.mode.private
         live = question
@@ -2027,10 +2123,18 @@ class Wingman:
         raw = self._stream_local(live, image, gen) if local else self._stream_claude(live, image, gen, auto)
         # Points ring a spot on the real screen; commands, code and paths go to the chat panel and
         # clipboard. Neither is read out. (A Discord reply sends both somewhere else: see text_reply.)
-        raw = split_points(raw, on_point or (lambda p: self.point_at(p, image, gen, normalized=local)))
+        pointed: list = []
+
+        def point(p):
+            pointed.append(p)
+            (on_point or (lambda p: self.point_at(p, image, gen, normalized=local)))(p)
+
+        raw = split_points(raw, point)
         answer = yield from split_shows(raw, on_show or (lambda t: self.show_in_chat(t, gen)))
         if answer is None:
             return  # interrupted
+        if local and image and not pointed and on_point is None and gen == self.generation:
+            self.point_by_label(answer, image, gen)
         skip, self.skip_history = getattr(self, "skip_history", False), False
         if gen != self.generation or skip or (auto and is_wait(answer)):
             return  # interrupted, or nothing worth saying: leave history alone
@@ -2045,7 +2149,7 @@ class Wingman:
             {"role": "user", "content": f"[earlier, on a screen that may have changed since] {said}"},
             {"role": "assistant", "content": history_text(answer)},
         ]
-        self.history = self.history[-HISTORY_TURNS * 2:]
+        self.history = trim_history(self.history)
 
     def _stream_claude(self, question: str, image: str, gen: int, auto: bool):
         text = CLAUDE_WATCH_TEXT if auto else question
@@ -2059,8 +2163,8 @@ class Wingman:
             mode=self.mode_text,
             watch=auto,
             # Same tools on every call (follow-along checks too), so they all share one prompt cache.
-            extra_tools=[(builder_mod.TOOL, self._build_tool)] if self.builder else None,
-            extra_prompt=self.build_prompt(),
+            extra_tools=self.claude_tools() or None,
+            extra_prompt=self.build_prompt() + self.notes_prompt(),
         ):
             answer += piece
             yield piece
@@ -2074,11 +2178,70 @@ class Wingman:
     def build_prompt(self) -> str:
         return builder_mod.PROMPT.format(dir=builder_mod.BUILD_DIR) if self.builder else ""
 
+    def claude_tools(self) -> list:
+        """Tools besides web search and recall, in a fixed order so every call shares one prompt cache."""
+        tools = [(builder_mod.TOOL, self._build_tool)] if self.builder else []
+        if getattr(self, "notes", None):
+            tools.append((notes_mod.TOOL, self._notes_tool))
+        return tools
+
+    # --- your notes (notes.py), as Markdown files in topic folders under a synced folder
+    def notes_prompt(self) -> str:
+        return notes_mod.PROMPT if getattr(self, "notes", None) else ""
+
+    def _notes_tool(self, inp: dict) -> str:
+        log("notes", f"{inp.get('action')}: " + " | ".join(str(inp[k])[:60] for k in ("folder", "title", "query") if inp.get(k)))
+        out = self.notes.handle(inp)
+        log("notes", out[:200])
+        return out
+
     def _build_tool(self, inp: dict) -> str:
+        """The brain's claude_code tool. 'build' and 'change' only propose: nothing the brain reads (a web page,
+        the screen, a note) can start one, because only the user's own next message does (confirm_build)."""
         log("build", f"tool: {json.dumps({k: (v[:80] + '...' if isinstance(v, str) and len(v) > 80 else v) for k, v in inp.items()})}")
-        out = self.builder.handle(inp)
+        source = getattr(_TURN, "source", "")
+        if str(inp.get("action", "")) not in ("build", "change"):
+            out = self.builder.handle(inp)  # status, stop, list
+        elif source not in ("voice", "discord"):
+            out = "Not proposed: builds are only for when the user asks for one, never during follow-along checks."
+        elif source == "discord" and not DISCORD_BUILD:
+            out = ("Not proposed: builds can't be started from Discord (WINGMAN_DISCORD_BUILD is off). "
+                   "Tell them to ask for it at the PC.")
+        elif not str(inp.get("brief", "")).strip():
+            out = "No brief given: write the full brief first."
+        else:
+            self.pending_build = {"inp": dict(inp), "at": time.time()}
+            out = ("Proposed, not started. It starts only if the user's next message is a go-ahead ('yes', 'go "
+                   "ahead'); you can't start it yourself. Give them the one-sentence summary and the model, and ask "
+                   "them to say go ahead. If they want something different, propose again with the new brief.")
         log("build", out)
         return out
+
+    def confirm_build(self, low: str, source: str) -> str | None:
+        """Called with every message from the user, before anything else sees it. If the last reply proposed a
+        build and this message is a plain go-ahead, start it and return what to tell them. Any other message
+        drops the proposal (the brain can propose it again), so a later, unrelated 'yes' can never start it."""
+        p, self.pending_build = getattr(self, "pending_build", None), None
+        if not p or not self.builder or not CONFIRM_RE.fullmatch(low) or time.time() - p["at"] > BUILD_CONFIRM_SECONDS:
+            return None
+        if source == "discord" and not DISCORD_BUILD:
+            self.pending_build = p  # still waiting for them at the PC
+            return "Builds can only be started at the PC (WINGMAN_DISCORD_BUILD is off). Say go ahead there."
+        inp = p["inp"]
+        out = self.builder.handle(inp)
+        log("build", f"go-ahead ({source}): {out}")
+        if out.startswith("Started."):
+            what = (f"building {inp.get('project') or 'it'}" if inp.get("action") == "build"
+                    else f"making that change")
+            out = f"Okay, Claude Code is {what} on {inp.get('model') or builder_mod.DEFAULT_MODEL}. I'll keep you posted."
+        return out
+
+    def remember_exchange(self, question: str, answer: str) -> None:
+        """Add a turn answered without the brain to history and memory, so the brain knows it happened."""
+        self.record("user", question)
+        self.record("assistant", answer)
+        self.history += [{"role": "user", "content": question}, {"role": "assistant", "content": answer}]
+        self.history = trim_history(self.history)
 
     def _on_build(self, kind: str, text: str) -> None:
         """Events from a running build: progress goes to the chat panel; the rest is spoken."""
@@ -2112,7 +2275,7 @@ class Wingman:
                     # So "what did it build?" and "add dark mode to it" have context.
                     self.history += [{"role": "user", "content": "[Claude Code reported back on a build]"},
                                      {"role": "assistant", "content": text}]
-                    self.history = self.history[-HISTORY_TURNS * 2:]
+                    self.history = trim_history(self.history)
                     self.record("assistant", "[Claude Code] " + text)
                     self.stay_engaged()
             finally:
@@ -2132,12 +2295,14 @@ class Wingman:
             system = SYSTEM_PROMPT.format(
                 today=today, done=DONE_MARK, name=NAME,
                 pointing=LOCAL_POINTING if POINTING and sees else "",
-                memory="\n\n".join(t for t in (self.mode_text, self.build_prompt().strip(), self.memory_text) if t))
+                memory="\n\n".join(t for t in (self.mode_text, self.build_prompt().strip(),
+                                                       self.notes_prompt().strip(), self.memory_text) if t))
         content = [{"type": "text", "text": question}]
         if sees:
             content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image}"}})
         messages = [{"role": "system", "content": system}, *self.history, {"role": "user", "content": content}]
-        tools = (TOOLS if self.memory else TOOLS[:2]) + ([BUILD_TOOL_LOCAL] if self.builder and not mode.private else [])
+        tools = ((TOOLS if self.memory else TOOLS[:2]) + ([BUILD_TOOL_LOCAL] if self.builder and not mode.private else [])
+                 + ([NOTES_TOOL_LOCAL] if getattr(self, "notes", None) and not mode.private else []))
         spoken_any = False
         answer = ""
         for round_ in range(MAX_TOOL_ROUNDS + 1):
@@ -2249,6 +2414,8 @@ class Wingman:
             if why:
                 global BUILD
                 self.builder, BUILD = None, None
+        if self.notes:
+            log("ready", f"notes are saved to {self.notes.root}")
         log("ready", f"mode: {self.mode.name} (others: {', '.join(m.name for m in self.modes.values() if m is not self.mode)})"
             + ("" if self.memory is None else f" | notes in {self.memory.namespace}"))
         import discord_bridge

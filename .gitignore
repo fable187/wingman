@@ -29,3 +29,4 @@ wingman-state.json
 discord.conf
 # One-Wingman-at-a-time marker (instance.py)
 wingman.pid
+notes/
