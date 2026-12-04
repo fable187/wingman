@@ -65,7 +65,8 @@ def _token() -> str:
 
 
 class Memory:
-    def __init__(self) -> None:
+    def __init__(self, namespace: str = NAMESPACE) -> None:
+        self.namespace = namespace  # changes with the mode (see modes.py)
         self.http = httpx.Client(
             base_url=f"{URL}/memory/{AGENT}",
             headers={"Authorization": f"Bearer {_token()}"},
@@ -82,30 +83,41 @@ class Memory:
     def recent(self, n: int = RECENT_NOTES) -> list[str]:
         """Newest notes first."""
         since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=RECENT_DAYS)).isoformat()
-        rows = self._data(self.http.get("/timeline", params={"namespace": NAMESPACE, "from": since, "limit": 500}))
+        rows = self._data(self.http.get("/timeline", params={"namespace": self.namespace, "from": since, "limit": 500}))
         return [r["content"] for r in reversed(rows)][:n]
 
     def search(self, query: str, limit: int = 4) -> list[str]:
-        rows = self._data(self.http.get("/query", params={"q": query, "namespace": NAMESPACE, "limit": limit}))
+        rows = self._data(self.http.get("/query", params={"q": query, "namespace": self.namespace, "limit": limit}))
         return [r["content"] for r in rows]
 
-    def save(self, note: str) -> None:
-        self._data(self.http.post("/add", json={"content": note, "namespace": NAMESPACE, "outcome_type": "observation"}))
-        self._data(self.http.post("/consolidate", json={"namespace": NAMESPACE}))
+    def save(self, note: str, namespace: str | None = None) -> None:
+        ns = namespace or self.namespace
+        self._data(self.http.post("/add", json={"content": note, "namespace": ns, "outcome_type": "observation"}))
+        self._data(self.http.post("/consolidate", json={"namespace": ns}))
+
+
+def namespace_for(memory_word: str) -> str:
+    """Modes with their own memory keep notes in "<main namespace>-<word>"; the rest share the main one."""
+    return f"{NAMESPACE}-{memory_word}" if memory_word else NAMESPACE
 
 
 # --- the not-yet-summarised transcript, kept on disk until its note is saved
-def load_pending() -> list[dict]:
+def load_pending() -> tuple[list[dict], str]:
+    """The unsaved transcript and the namespace it belongs to ("" if unknown)."""
     try:
-        return json.loads(PENDING.read_text(encoding="utf-8"))
+        data = json.loads(PENDING.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return []
+        return [], ""
+    if isinstance(data, list):  # older format: transcript only
+        return data, ""
+    return data.get("transcript", []), data.get("namespace", "")
 
 
-def write_pending(transcript: list[dict]) -> None:
+def write_pending(transcript: list[dict], namespace: str = "") -> None:
     try:
         if transcript:
-            PENDING.write_text(json.dumps(transcript, ensure_ascii=False), encoding="utf-8")
+            PENDING.write_text(json.dumps({"namespace": namespace, "transcript": transcript}, ensure_ascii=False),
+                               encoding="utf-8")
         else:
             PENDING.unlink(missing_ok=True)
     except OSError:
@@ -120,12 +132,13 @@ def transcript_text(transcript: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def note_prompt(transcript: list[dict], previous: str = "") -> str:
+def note_prompt(transcript: list[dict], previous: str = "", focus: str = "") -> str:
+    """`focus` is the current mode's guidance on what its notes should capture."""
     return NOTE_PROMPT.format(
         name=NAME,
         today=dt.date.today().strftime("%A %d %B %Y"),
         transcript=transcript_text(transcript),
-        previous=PREVIOUS.format(note=previous) if previous else "",
+        previous=(PREVIOUS.format(note=previous) if previous else "") + (f"\n\nIn particular: {focus}" if focus else ""),
     )
 
 

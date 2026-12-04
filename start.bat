@@ -3,7 +3,8 @@ title Wingman
 cd /d "%~dp0"
 rem Your own settings go in local.bat (copy local.example.bat). It isn't committed, and its values
 rem win over the defaults below.
-if exist local.bat call local.bat
+rem (Full path: with NoDefaultCurrentDirectoryInExePath set, cmd won't run a bare "local.bat".)
+if exist "%~dp0local.bat" call "%~dp0local.bat"
 rem Brain: "claude" uses Claude through Anthropic's API (needs ANTHROPIC_API_KEY; screenshots and
 rem what you say are sent to Anthropic). "local" keeps everything on this PC using LM Studio.
 if not defined WINGMAN_BRAIN set WINGMAN_BRAIN=claude
@@ -23,13 +24,10 @@ if /i "%WINGMAN_BRAIN%"=="claude" if not defined ANTHROPIC_API_KEY (
   set WINGMAN_BRAIN=local
 )
 if /i "%WINGMAN_BRAIN%"=="local" (
-  rem Make sure LM Studio's server is up and the model is loaded.
+  rem Make sure LM Studio's server is up. Wingman loads the model itself: the one picked under Local in
+  rem the chat panel last time, else WINGMAN_MODEL.
   where lms >nul 2>&1 || echo LM Studio's "lms" command wasn't found. Install LM Studio and run it once.
   call lms server start >nul 2>&1
-  lms ps | findstr /c:"%WINGMAN_MODEL%" >nul || (
-    call lms unload --all >nul 2>&1
-    lms load %WINGMAN_MODEL% --context-length 16384 --parallel 1 -y
-  )
 )
 rem LM Studio logs every request, screenshots included; wipe those logs before and after each session.
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0purge_logs.ps1"

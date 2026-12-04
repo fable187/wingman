@@ -12,6 +12,9 @@ local.bat
 # Private, per-machine data: session log and not-yet-saved conversation text
 session.log
 pending_memory.json
+usage.csv
+# Screenshots captured for tools\watch_bench.py (WINGMAN_CAPTURE)
+bench/
 
 # Generated
 voice-samples/
@@ -19,3 +22,11 @@ chat_panel_check.png
 
 # MemForge clone and its secrets (made by memforge/setup-memforge.ps1)
 memforge/server/
+me.md
+wingman-state.json
+
+# Discord bot secrets
+discord.conf
+# One-Wingman-at-a-time marker (instance.py)
+wingman.pid
+notes/

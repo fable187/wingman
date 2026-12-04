@@ -15,22 +15,7 @@ k = Kokoro(str(HERE / "models/kokoro-v1.0.onnx"), str(HERE / "models/voices-v1.0
 LINE = ("Nice, you're in Display settings now. Scroll down a little to Scale, "
         "and pick a hundred and twenty-five percent from the drop-down. That should make everything easier to read.")
 
-VOICES = {  # name: (accent, description)
-    "af_heart": ("US", "warm female, the default"),
-    "af_bella": ("US", "bright, expressive female"),
-    "af_nicole": ("US", "soft, calm female, close-mic"),
-    "af_sarah": ("US", "clear, neutral female"),
-    "af_kore": ("US", "relaxed female"),
-    "am_michael": ("US", "warm, steady male"),
-    "am_fenrir": ("US", "deeper male"),
-    "am_puck": ("US", "lively male"),
-    "am_echo": ("US", "plain male"),
-    "bf_emma": ("UK", "British female"),
-    "bf_isabella": ("UK", "British female, softer"),
-    "bm_george": ("UK", "British male, mature"),
-    "bm_fable": ("UK", "British male, storyteller"),
-    "bm_lewis": ("UK", "British male, deeper"),
-}
+from voices import VOICES  # the same list the chat panel offers
 
 combined, sr = [], 24000
 gap = np.zeros(int(0.6 * sr), np.float32)
