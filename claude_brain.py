@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import re
 
 import anthropic
 
@@ -18,6 +19,12 @@ MODEL = os.environ.get("WINGMAN_CLAUDE_MODEL", "claude-opus-5-5")
 # conversation. Both default to MODEL; tools/watch_bench.py measures whether a cheaper one holds up.
 WATCH_MODEL = os.environ.get("WINGMAN_WATCH_MODEL", MODEL)
 NOTE_MODEL = os.environ.get("WINGMAN_NOTE_MODEL", MODEL)
+# Follow-along checks mostly end in WAIT (stay quiet). This cheap model makes that call first; only when it
+# has something to say does the watch model (normally your main one, for its sharper pointing) write the
+# reply. "off" sends every check straight to the watch model. Skipped when the watch model is Haiku anyway.
+WATCH_GATE = os.environ.get("WINGMAN_WATCH_GATE", "claude-haiku-5-5")
+if WATCH_GATE.strip().lower() in ("", "off", "0", "no", "false", "none"):
+    WATCH_GATE = ""
 # Picking a model on the fly (chat panel or "switch to Haiku") moves these along with it, unless
 # they were set on purpose.
 WATCH_FIXED = bool(os.environ.get("WINGMAN_WATCH_MODEL"))
@@ -74,12 +81,14 @@ RECALL = {
 
 
 class ClaudeBrain:
-    def __init__(self, model: str = MODEL, watch_model: str = WATCH_MODEL, note_model: str = NOTE_MODEL) -> None:
+    def __init__(self, model: str = MODEL, watch_model: str = WATCH_MODEL, note_model: str = NOTE_MODEL,
+                 gate: str = WATCH_GATE) -> None:
         if not os.environ.get("ANTHROPIC_API_KEY"):
             raise RuntimeError("ANTHROPIC_API_KEY is not set")
         # Short connect timeout so a dead network fails fast; reads can take a while during web search.
         self.client = anthropic.Anthropic(timeout=anthropic.Timeout(90.0, connect=5.0), max_retries=1)
         self.model, self.watch_model, self.note_model = model, watch_model, note_model
+        self.gate = gate  # "" = no gate (tools/watch_bench.py measures each model on its own)
         # Called after each reply with (kind, model, Usage): "ask", "watch" or "note". See costs.py.
         self.on_usage = None
 
@@ -107,9 +116,55 @@ class ClaudeBrain:
         if mode:
             blocks.append({"type": "text", "text": mode})
         if memory:
+            # Notes change mid-session (a new one is loaded after each save). A breakpoint just before
+            # them means that only re-caches the notes, not the whole ~10k-token prompt ahead of them.
+            blocks[-1]["cache_control"] = {"type": "ephemeral"}
             blocks.append({"type": "text", "text": memory})
         blocks[-1]["cache_control"] = {"type": "ephemeral"}
         return blocks
+
+    @staticmethod
+    def messages(history: list[dict], text: str, image_b64: str | None) -> list[dict]:
+        """The conversation plus this message. A cache breakpoint on the last history turn lets the next
+        request read everything up to it from cache. (Not on this message: in history it's rewritten as
+        text without its screenshot, so a cache entry ending here would never be read.)"""
+        msgs = list(history)
+        if msgs and isinstance(msgs[-1].get("content"), str) and msgs[-1]["content"].strip():
+            last = msgs[-1]
+            msgs[-1] = {**last, "content": [{"type": "text", "text": last["content"], "cache_control": {"type": "ephemeral"}}]}
+        content = [{"type": "text", "text": text}]
+        if image_b64:  # none when the user has turned screen sharing off
+            content.insert(0, {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": image_b64}})
+        return [*msgs, {"role": "user", "content": content}]
+
+    def worth_saying(self, history, text, image_b64, done_mark, memory, mode) -> bool:
+        """The follow-along gate: ask the cheap model whether this screen change needs a reply at all.
+        Reads only the first few words: a bare WAIT means no; anything else (or any error) means let the
+        watch model answer properly. About 0.03 cents a check on Haiku."""
+        usage = Usage()
+        head = ""
+        try:
+            with self.client.with_options(timeout=20).messages.stream(
+                model=self.gate,
+                max_tokens=300,
+                system=self.system_prompt(done_mark, memory, mode),
+                messages=self.messages(history, text, image_b64),
+                output_config={"effort": "low"},
+            ) as stream:
+                for event in stream:
+                    if event.type == "text":
+                        head += event.text
+                        if len(head.strip()) >= 12:
+                            break  # clearly not a bare WAIT: no need to hear the rest
+                try:
+                    usage.add(stream.current_message_snapshot.usage)
+                except Exception:
+                    pass
+        except Exception:
+            return True  # the gate is an optimisation: never let it swallow a check
+        finally:
+            self._report("gate", self.gate, usage)
+        return re.sub(r"[\W_]", "", head).upper() != "WAIT"
 
     def write_note(self, prompt: str) -> str:
         """Turn a session transcript into a memory note (text only, no tools)."""
@@ -166,6 +221,12 @@ class ClaudeBrain:
             handlers["recall"] = (RECALL, _recall)
         for definition, fn in extra_tools or []:
             handlers[definition["name"]] = (definition, fn)
+        if watch and self.gate and not _is_haiku(model):
+            if not self.worth_saying(history, text, image_b64, done_mark, memory, mode + extra_prompt):
+                yield "WAIT"  # the cheap model sees nothing worth saying: stay quiet, never ask the big one
+                return
+            if not still_current():
+                return
         try:
             yield from self._stream(model, history, text, image_b64, done_mark, still_current,
                                     on_search, memory, handlers, mode + extra_prompt, usage, served)
@@ -175,10 +236,7 @@ class ClaudeBrain:
 
     def _stream(self, model, history, text, image_b64, done_mark, still_current, on_search, memory,
                 handlers: dict, mode, usage: Usage, served: list):
-        content = [{"type": "text", "text": text}]
-        if image_b64:  # none when the user has turned screen sharing off
-            content.insert(0, {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": image_b64}})
-        messages = [*history, {"role": "user", "content": content}]
+        messages = self.messages(history, text, image_b64)
         said_anything = False
         search = WEB_SEARCH_BASIC if _is_haiku(model) else WEB_SEARCH
         tools = [search] + [definition for definition, _ in handlers.values()]

@@ -47,7 +47,7 @@ app.claude = app.claude_brain
 app.ledger = Ledger(csv_path=None)
 app.speaker = SimpleNamespace(say=said.append)
 app.chat = SimpleNamespace(set_current_brain=lambda k: shown.__setitem__("current", k),
-                           set_info=lambda t: shown.__setitem__("info", t))
+                           set_info=lambda t: shown.__setitem__("info", t), set_spend=lambda t: None)
 
 check("choices", [k for k, *_ in app.brain_choices()] == ["opus", "sonnet", "haiku", "local"], str(app.brain_choices()))
 check("starts on opus", app.brain_key() == "opus" and app.brain_name() == "Opus 5.5", app.brain_name())

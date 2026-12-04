@@ -6,6 +6,10 @@ screenshots) so costs can be compared across days. To see the totals:
 
     uv run python costs.py
 
+The chat panel also shows what Wingman has spent since you last pressed its Reset button (say, at the
+start of each billing cycle); `uv run python costs.py reset` does the same. It counts only Wingman's own
+calls, at list prices, so it can differ a little from the Console.
+
 Prices are Anthropic's list prices in US dollars per million tokens, as of November 2026
 (https://platform.claude.com/docs/en/about-claude/pricing). A model missing from PRICES is logged
 with its tokens but no dollar figure.
@@ -15,12 +19,15 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import json
+import sys
 import threading
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
 USAGE_CSV = Path(__file__).with_name("usage.csv")
+STATE = Path(__file__).with_name("wingman-state.json")  # gitignored; shared with voices.py and controls.py
 
 PRICES = {  # model: (input, output, 5-minute cache write, cache read), $ per million tokens
     "claude-opus-5-5": (4.00, 20.00, 5.00, 0.20),
@@ -69,6 +76,61 @@ def short(model: str) -> str:
     return model.removeprefix("claude-")
 
 
+# ---------------------------------------------------------------- spending since the last reset
+def _state() -> dict:
+    try:
+        return json.loads(STATE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _rows(path: Path) -> list[dict]:
+    try:
+        with open(path, newline="", encoding="utf-8") as f:
+            return list(csv.DictReader(f))
+    except (OSError, ValueError):
+        return []
+
+
+def reset_spend(path: Path = USAGE_CSV) -> None:
+    """Start counting from zero (the chat panel's Reset button, e.g. at the start of a billing cycle).
+    usage.csv itself is kept. The start is marked by its row count, since its times are only to the second."""
+    state = _state()
+    state["spend_reset"] = {"as_of": dt.datetime.now().isoformat(timespec="seconds"), "csv_rows": len(_rows(path))}
+    STATE.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+
+def get_reset() -> dict | None:
+    r = _state().get("spend_reset")
+    return r if isinstance(r, dict) and "as_of" in r else None
+
+
+def spent_since(reset: dict | None, path: Path = USAGE_CSV) -> float:
+    """Dollars logged in usage.csv since `reset` (everything, if it was never reset)."""
+    rows = _rows(path)
+    if reset:
+        n = reset.get("csv_rows")
+        if isinstance(n, int) and len(rows) >= n:
+            rows = rows[n:]
+        else:  # usage.csv was deleted or trimmed since: go by the time instead
+            rows = [r for r in rows if r.get("time", "") > reset["as_of"]]
+    try:
+        return sum(float(r.get("dollars") or 0) for r in rows)
+    except ValueError:
+        return 0.0
+
+
+def since_label(path: Path = USAGE_CSV) -> str:
+    """When the count started, for the panel: '1 Dec'."""
+    r = get_reset()
+    start = r["as_of"] if r else next((row.get("time", "") for row in _rows(path)), "")
+    try:
+        d = dt.datetime.fromisoformat(start)
+        return f"{d.day} {d:%b}"
+    except ValueError:
+        return "today"
+
+
 class Ledger:
     """Running totals for one session. Thread-safe: notes are written on a background thread."""
 
@@ -78,6 +140,24 @@ class Ledger:
         self.total = 0.0
         self.calls = 0
         self.by_kind: dict[str, list] = defaultdict(lambda: [0, 0.0])  # kind: [calls, dollars]
+        self.reload_spend()
+
+    def reload_spend(self) -> None:
+        """Read the spending so far once; after that, this session's calls are added as they happen."""
+        spent = spent_since(get_reset(), self.csv_path) if self.csv_path else 0.0
+        with self.lock:
+            self._spent0, self._total0 = spent, self.total
+
+    @property
+    def since_reset(self) -> float:
+        """Dollars spent since the last Reset (or since usage.csv began)."""
+        with self.lock:
+            return self._spent0 + (self.total - self._total0)
+
+    def reset(self) -> None:
+        with self.lock:  # not while a call is being written to usage.csv
+            reset_spend(self.csv_path or USAGE_CSV)
+        self.reload_spend()
 
     def record(self, kind: str, model: str, u: Usage) -> str:
         """Add one call; return a line for the log."""
@@ -134,7 +214,12 @@ def report(path: Path = USAGE_CSV) -> None:
         print(f"\n{day}   total ${sum(v[1] for v in rows.values()):.3f}")
         for k, (n, dollars, tokens_in) in sorted(rows.items(), key=lambda kv: -kv[1][1]):
             print(f"  {k:<28} {n:>5} calls  ${dollars:>8.3f}  avg ${dollars / n:.4f}/call, {tokens_in // n:,} tokens in")
+    print(f"\nSince {since_label(path)}: ${spent_since(get_reset(), path):.2f} (the chat panel's Reset button starts this again)")
 
 
 if __name__ == "__main__":
-    report()
+    if sys.argv[1:2] == ["reset"]:
+        reset_spend()
+        print("Spending count reset to $0.00 (usage.csv is kept). Restart Wingman to see it in the panel.")
+    else:
+        report()

@@ -191,7 +191,7 @@ def claude_runner(model: str):
     from claude_brain import ClaudeBrain
     from costs import price
 
-    brain = ClaudeBrain(model=model, watch_model=model, note_model=model)
+    brain = ClaudeBrain(model=model, watch_model=model, note_model=model, gate="")  # each model judged on its own
     spent: list[float] = []
     brain.on_usage = lambda kind, m, u: spent.append(price(m, u) or 0.0)
 
